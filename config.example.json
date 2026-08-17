@@ -1,0 +1,20 @@
+{
+  "input_language": "auto",
+  "subtitle_language": "original",
+  "whisper_model": "small",
+  "whisper_device": "auto",
+  "compute_type": "int8",
+  "translation_provider": "identity",
+  "translation_endpoint": "",
+  "audio_device": null,
+  "audio_loopback": true,
+  "sample_rate": 16000,
+  "overlay_position": "bottom-center",
+  "overlay_width": 960,
+  "font_size": 28,
+  "background_opacity": 78,
+  "click_through": true,
+  "desktop_mode": "all",
+  "max_lines": 2,
+  "reading_ms": 2200
+}
