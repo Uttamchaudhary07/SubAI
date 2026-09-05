@@ -1,0 +1,39 @@
+{
+  "manifest_version": 3,
+  "name": "Subtitle AI Bridge",
+  "version": "3.0.0",
+  "description": "Connects supported browser video players to the local Subtitle AI engine. System-audio mode remains the universal fallback.",
+  "permissions": [
+    "activeTab",
+    "nativeMessaging",
+    "storage",
+    "scripting",
+    "tabCapture",
+    "offscreen"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "background": { "service_worker": "service_worker.js" },
+  "action": {
+    "default_title": "Subtitle AI",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["offscreen.html", "offscreen.js", "pcm-worklet.js"],
+      "matches": ["<all_urls>"]
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'; connect-src 'self' ws://127.0.0.1:8765 ws://localhost:8765"
+  }
+}

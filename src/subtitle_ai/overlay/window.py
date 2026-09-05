@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import sys
+
 from PySide6.QtCore import Qt, QTimer, Slot
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QWidget, QLabel, QVBoxLayout, QApplication
@@ -29,6 +31,15 @@ class SubtitleOverlay(QWidget):
         self._started = False
 
         self.setAttribute(Qt.WA_TranslucentBackground, True)
+        # Qt.Tool windows are hidden by macOS when the owning application
+        # becomes inactive unless this attribute is enabled. That is exactly
+        # what happens when the user swipes from the Subtitle AI Space to the
+        # Brave/video Space. Keep the overlay visible while the controller app
+        # is inactive; do not activate or move the controller window.
+        if sys.platform == "darwin":
+            self.setAttribute(Qt.WA_MacAlwaysShowToolWindow, True)
+        # The overlay is a standalone top-level window. On macOS the native
+        # NSWindow is configured by configure_spaces() after it is shown.
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
 
         self.label = QLabel()

@@ -64,10 +64,10 @@ class MainWindow(QMainWindow):
         form.addRow("Capture source", self.device)
 
         self.engine = QComboBox()
-        self.engine.addItem("Whisper.cpp native streaming", "whispercpp_stream")
-        self.engine.addItem("Faster-Whisper fallback", "faster_whisper")
+        self.engine.addItem("Faster-Whisper live accuracy", "faster_whisper")
+        self.engine.addItem("Whisper.cpp native stream", "whispercpp_stream")
         self.engine.setCurrentIndex(
-            0 if self.s.asr_engine == "whispercpp_stream" else 1
+            0 if self.s.asr_engine == "faster_whisper" else 1
         )
         form.addRow("ASR engine", self.engine)
 
@@ -134,6 +134,22 @@ class MainWindow(QMainWindow):
         af.addRow("Interaction", self.click)
         outer.addWidget(advanced)
 
+        integration = QGroupBox("Browser / player integration")
+        inf = QFormLayout(integration)
+        self.integration = QComboBox()
+        self.integration.addItem("Auto", "auto")
+        self.integration.addItem("Universal system audio", "universal")
+        self.integration.addItem("Predictive (only when source supports prefetch)", "predictive")
+        self.integration.setCurrentIndex(max(0, self.integration.findData(self.s.integration_mode)))
+        inf.addRow("Mode", self.integration)
+        self.lead = QSpinBox()
+        self.lead.setRange(500, 5000)
+        self.lead.setSingleStep(250)
+        self.lead.setValue(int(self.s.predictive_target_lead_s * 1000))
+        self.lead.setSuffix(" ms")
+        inf.addRow("Target lead", self.lead)
+        outer.addWidget(integration)
+
         row = QHBoxLayout()
         self.preview = QPushButton("Preview overlay")
         self.preview.clicked.connect(self._preview)
@@ -151,9 +167,11 @@ class MainWindow(QMainWindow):
         outer.addLayout(row)
 
         self.note = QLabel(
-            "Industry streaming engine: bounded audio queue, rolling ASR, word stabilization, and native non-activating Spaces overlay.\n\nmacOS: set Sound Output to a Multi-Output Device containing your "
-            "speakers/headphones + BlackHole 2ch. Subtitle AI captures BlackHole "
-            "while macOS continues playing through your normal audio device."
+            "v3.0: universal system-audio subtitles plus an optional Chromium/Brave bridge. "
+            "Browser capture can reduce capture overhead, while true predictive playback is only enabled "
+            "when a source proves it can prefetch future media.\n\nmacOS: set Sound Output to a Multi-Output Device containing your "
+            "speakers/headphones + BlackHole 2ch. Subtitle AI captures BlackHole while macOS continues "
+            "playing through your normal audio device."
         )
         self.note.setWordWrap(True)
         self.note.setStyleSheet("color:#777;")
@@ -176,6 +194,9 @@ class MainWindow(QMainWindow):
         self.s.overlay_width = self.width.value()
         self.s.desktop_mode = self.desktop.currentData()
         self.s.click_through = self.click.isChecked()
+        self.s.integration_mode = self.integration.currentData()
+        self.s.predictive_target_lead_s = self.lead.value() / 1000.0
+        self.s.predictive_min_lead_s = min(self.s.predictive_min_lead_s, self.s.predictive_target_lead_s)
         self.s.save()
         return self.s
 

@@ -76,12 +76,12 @@ class FasterWhisperBackend:
             beam_size=self.beam_size,
             best_of=1,
             temperature=0.0,
-            condition_on_previous_text=False,
-            initial_prompt=(previous_text[-240:] if previous_text else None),
+            condition_on_previous_text=True,
+            initial_prompt=(previous_text[-480:] if previous_text else None),
             vad_filter=False,
             word_timestamps=True,
-            no_speech_threshold=0.55,
-            log_prob_threshold=-1.0,
+            no_speech_threshold=0.60,
+            log_prob_threshold=-1.2,
             compression_ratio_threshold=2.4,
         )
 

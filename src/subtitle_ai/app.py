@@ -11,6 +11,7 @@ class EngineWorker(QObject):
     ready = Signal()
     error = Signal(str)
     subtitle = Signal(str)
+    subtitle_event = Signal(object)
     level = Signal(float)
     status = Signal(str)
     stopped = Signal()
@@ -21,6 +22,40 @@ class EngineWorker(QObject):
         self.audio = None
         self.pipeline = None
         self.native_stream = None
+        self._media_time_fn = None
+
+    @Slot()
+    def set_media_time_provider(self, provider):
+        self._media_time_fn = provider
+
+    def push_external_audio(self, audio):
+        if self.pipeline is not None:
+            self.pipeline.push(audio)
+
+    def set_external_audio_mode(self, enabled: bool):
+        if self.audio is None:
+            return
+        if enabled:
+            self.audio.stop()
+        else:
+            try:
+                self.audio.start(self.pipeline.push)
+            except Exception as exc:
+                self.status.emit(f"System audio restart failed: {exc}")
+
+    def _emit_native_text(self, text, language):
+        self.subtitle.emit(text)
+        try:
+            self.subtitle_event.emit({
+                "type": "subtitle.event",
+                "text": text,
+                "original": text,
+                "language": language,
+                "media_time": self._media_time_fn() if self._media_time_fn else None,
+                "inference_ms": None,
+            })
+        except Exception:
+            pass
 
     @Slot()
     def start(self):
@@ -43,7 +78,7 @@ class EngineWorker(QObject):
                     length_ms=self.s.stream_length_ms,
                     step_ms=self.s.stream_step_ms,
                     threads=self.s.stream_threads,
-                    on_text=lambda text, language: self.subtitle.emit(text),
+                    on_text=lambda text, language: self._emit_native_text(text, language),
                     on_status=self.status.emit,
                 )
                 self.native_stream.start()
@@ -56,6 +91,8 @@ class EngineWorker(QObject):
                 self.subtitle.emit,
                 self.level.emit,
                 self.status.emit,
+                self.subtitle_event.emit,
+                self._media_time_fn,
             )
             self.pipeline.start()
 
@@ -89,7 +126,9 @@ class EngineWorker(QObject):
         if self.native_stream:
             self.native_stream.stop()
             self.native_stream = None
+        self._media_time_fn = None
         if self.pipeline:
             self.pipeline.stop()
             self.pipeline = None
         self.native_stream = None
+        self._media_time_fn = None

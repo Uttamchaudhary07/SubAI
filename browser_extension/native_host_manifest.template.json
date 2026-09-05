@@ -1,0 +1,9 @@
+{
+  "name": "com.subtitle_ai.v3",
+  "description": "Subtitle AI v3 native bridge",
+  "path": "/ABSOLUTE/PATH/TO/subtitle-ai-native-host",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://REPLACE_WITH_EXTENSION_ID/"
+  ]
+}

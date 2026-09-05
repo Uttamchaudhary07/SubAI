@@ -61,6 +61,6 @@ def test_pipeline_closes_asr():
     assert "self.asr.close()" in text
 
 
-def test_version_is_2():
+def test_version_is_3():
     text = (ROOT / "pyproject.toml").read_text()
-    assert 'version = "2.1.0"' in text
+    assert 'version = "3.0.0"' in text

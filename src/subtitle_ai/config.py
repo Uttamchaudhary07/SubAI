@@ -7,7 +7,7 @@ import os
 import tempfile
 
 
-CONFIG_VERSION = 3
+CONFIG_VERSION = 5
 
 
 @dataclass
@@ -17,11 +17,11 @@ class Settings:
     # ASR
     input_language: str = "auto"
     subtitle_language: str = "original"
-    whisper_model: str = "base"
-    asr_engine: str = "whispercpp_stream"
+    whisper_model: str = "small"
+    asr_engine: str = "faster_whisper"
     whisper_device: str = "auto"
     compute_type: str = "int8"
-    beam_size: int = 2
+    beam_size: int = 3
 
     # Translation
     translation_provider: str = "identity"
@@ -44,13 +44,21 @@ class Settings:
 
     # Streaming / latency
     stream_hop_ms: int = 120
-    stream_start_ms: int = 520
-    stream_context_ms: int = 1800
+    stream_start_ms: int = 650
+    stream_context_ms: int = 2600
     stream_max_ms: int = 3000
     stream_silence_ms: int = 180
     stream_min_speech_ms: int = 180
-    stream_inference_ms: int = 320
+    stream_inference_ms: int = 520
     stabilization_repeats: int = 2
+
+    # Playback-aware integration
+    integration_mode: str = "auto"
+    predictive_target_lead_s: float = 1.5
+    predictive_min_lead_s: float = 0.35
+    browser_ipc_path: str = "~/.subtitle-ai/v3.sock"
+    browser_audio_host: str = "127.0.0.1"
+    browser_audio_port: int = 8765
 
     # Native streaming ASR
     stream_length_ms: int = 5000
@@ -73,10 +81,15 @@ class Settings:
         self.stabilization_repeats = max(1, min(3, int(self.stabilization_repeats)))
         self.beam_size = max(1, min(5, int(self.beam_size)))
         if self.asr_engine not in ("whispercpp_stream", "faster_whisper"):
-            self.asr_engine = "whispercpp_stream"
+            self.asr_engine = "faster_whisper"
         self.stream_length_ms = max(2000, min(15000, int(self.stream_length_ms)))
         self.stream_step_ms = max(500, min(2000, int(self.stream_step_ms)))
         self.stream_threads = max(1, min(16, int(self.stream_threads)))
+        if self.integration_mode not in ("auto", "universal", "predictive"):
+            self.integration_mode = "auto"
+        self.predictive_target_lead_s = max(0.5, min(5.0, float(self.predictive_target_lead_s)))
+        self.predictive_min_lead_s = max(0.15, min(self.predictive_target_lead_s, float(self.predictive_min_lead_s)))
+        self.browser_audio_port = max(1024, min(65535, int(self.browser_audio_port)))
         self.config_version = CONFIG_VERSION
         return self
 
@@ -120,7 +133,7 @@ class Settings:
             if data.get("config_version", 0) < 2 and data.get("whisper_model") == "tiny":
                 data["whisper_model"] = "base"
             if data.get("config_version", 0) < 3:
-                data.setdefault("asr_engine", "whispercpp_stream")
+                data.setdefault("asr_engine", "faster_whisper")
 
             fields = cls.__dataclass_fields__
             cleaned = {k: v for k, v in data.items() if k in fields}

@@ -142,11 +142,13 @@ class SubtitlePipeline:
       * ASR resources are explicitly closed on stop.
     """
 
-    def __init__(self, settings, emit, level_emit=None, status_emit=None):
+    def __init__(self, settings, emit, level_emit=None, status_emit=None, event_emit=None, media_time_fn=None):
         self.s = settings.normalized()
         self.emit = emit
         self.level_emit = level_emit
         self.status_emit = status_emit
+        self.event_emit = event_emit
+        self.media_time_fn = media_time_fn
 
         self.q = queue.Queue(maxsize=32)
         self.stop_event = threading.Event()
@@ -179,6 +181,7 @@ class SubtitlePipeline:
         self._last_visible = ""
         self._last_original = ""
         self._last_language = "unknown"
+        self._detected_language = None
 
         self._metrics = {
             "audio_seconds": 0.0,
@@ -301,6 +304,7 @@ class SubtitlePipeline:
                     self.speech_seen = True
                     self.speech_start = now
                     self.stabilizer.reset()
+                    self._detected_language = None
                     self._last_original = ""
                 self.last_voice_time = now
 
@@ -342,9 +346,12 @@ class SubtitlePipeline:
             self._status("Transcribing…")
             prepared = self._prepare_asr_audio(audio)
             started = time.perf_counter()
+            lang_for_asr = self.s.input_language
+            if self.s.input_language == "auto" and self._detected_language:
+                lang_for_asr = self._detected_language
             result = self.asr.transcribe_result(
                 prepared,
-                self.s.input_language,
+                lang_for_asr,
                 self.s.subtitle_language,
                 self._last_original,
             )
@@ -363,12 +370,19 @@ class SubtitlePipeline:
                 self._metrics["avg_asr_ms"] = ((prev * (calls - 1)) + elapsed) / calls
 
             lang = result.language or "unknown"
-            stable, partial = self.stabilizer.update(text)
-
-            # For live viewing we use the latest hypothesis. Stabilization is
-            # retained to suppress churn; the merger below prevents repeated
-            # rolling-window words from appearing as a second sentence.
-            visible = self._merge_hypothesis(partial)
+            if self.s.input_language == "auto" and lang not in ("unknown", ""):
+                self._detected_language = lang
+            # Do NOT display only the stabilizer's common prefix here.
+            # That was the source of dropped connecting words such as:
+            #   "France" -> "France to Spain"
+            # becoming only "France".
+            #
+            # The ASR window is a hypothesis. Display the newest hypothesis and
+            # use the merger only to bridge window shifts / suppress regressions.
+            # Stabilization remains available for future commit/rollback logic,
+            # but it must never truncate the live hypothesis.
+            _stable, _partial = self.stabilizer.update(text)
+            visible = self._merge_hypothesis(text)
             if len(word_tokens(visible)) < 1:
                 return
 
@@ -395,6 +409,16 @@ class SubtitlePipeline:
             if self.metrics["first_subtitle_at"] is None:
                 self._metric("first_subtitle_at", value=time.monotonic())
             self.emit(out)
+            if self.event_emit is not None:
+                media_time = self.media_time_fn() if self.media_time_fn is not None else None
+                self.event_emit({
+                    "type": "subtitle.event",
+                    "text": out,
+                    "original": visible,
+                    "language": lang,
+                    "media_time": media_time,
+                    "inference_ms": elapsed,
+                })
             self._status(f"Live · {elapsed:.0f} ms ASR")
 
         except Exception as exc:
@@ -412,15 +436,29 @@ class SubtitlePipeline:
         prev_lower = [x.casefold() for x in previous_words]
         cur_lower = [x.casefold() for x in current_words]
 
+        # A longer hypothesis that preserves the previous prefix should replace
+        # the previous display immediately.
         if len(current_words) >= len(previous_words) and cur_lower[:len(prev_lower)] == prev_lower:
             return current
+
+        # If the decoder temporarily returns only a suffix of the previous
+        # rolling context, do not throw away already-visible words.
+        if len(current_words) < len(previous_words):
+            if cur_lower == prev_lower[-len(cur_lower):]:
+                return normalize_text(" ".join(previous_words))
+            if cur_lower and cur_lower[0] in prev_lower:
+                for i in range(len(prev_lower)):
+                    if prev_lower[i:] == cur_lower:
+                        return normalize_text(" ".join(previous_words))
+            # Otherwise it is safer to use the new hypothesis than to repeat
+            # unrelated old words.
 
         overlap = suffix_prefix_overlap(previous_words, current_words)
         if overlap:
             merged = previous_words + current_words[overlap:]
             return normalize_text(" ".join(merged))
 
-        # A new independent rolling hypothesis should replace, not concatenate.
+        # Independent hypothesis: replace rather than fabricate a sentence.
         return current
 
     def _prepare_asr_audio(self, audio):

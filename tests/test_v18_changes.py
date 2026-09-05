@@ -19,6 +19,6 @@ def test_overlay_keeps_panel_alive_after_subtitle_timeout():
 
 def test_lower_latency_defaults():
     text = (ROOT / "src/subtitle_ai/config.py").read_text()
-    assert "stream_start_ms: int = 520" in text
+    assert "stream_start_ms: int = 650" in text
     assert "stream_hop_ms: int = 120" in text
-    assert "stream_inference_ms: int = 320" in text
+    assert "stream_inference_ms: int = 520" in text

@@ -14,7 +14,7 @@ def test_native_stream_does_not_call_python_transcribe():
 
 def test_native_stream_is_default():
     text = (ROOT / "src/subtitle_ai/config.py").read_text()
-    assert 'asr_engine: str = "whispercpp_stream"' in text
+    assert 'asr_engine: str = "faster_whisper"' in text
 
 def test_engine_switch_is_wired():
     text = (ROOT / "src/subtitle_ai/app.py").read_text()
