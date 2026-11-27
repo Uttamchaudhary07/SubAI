@@ -14,7 +14,7 @@
     <a class="brand" href="#" aria-label="SubAI home"><span class="mark" aria-hidden="true">CC</span>SubAI</a>
     <nav aria-label="Main navigation">
       <a href="#demo">Demo</a>
-      <a href="https://github.com/Uttamchaudhary07/SubAI">GitHub</a>
+      <a href="#audio-setup">Audio setup</a>
       <a class="nav-download" href="#download">Download</a>
     </nav>
   </header>
@@ -58,22 +58,51 @@
     <section class="setup" id="download" aria-labelledby="download-title">
       <div class="download-copy">
         <p class="kicker">Get SubAI</p>
-        <h2 id="download-title">Start captioning<br>on your Mac.</h2>
-        <p>Download the app for Apple Silicon, or get the source and install it with Python.</p>
+        <h2 id="download-title">Install SubAI<br>on your Mac.</h2>
+        <p>Open the disk image in Finder and drag SubAI into Applications. Setup uses macOS settings and the SubAI window.</p>
         <div class="download-actions">
-          <a class="button primary" href="https://github.com/Uttamchaudhary07/SubAI/releases/download/v3.0.0/SubAI-v3.0.0-macos-arm64.zip">Download Mac app</a>
-          <a class="text-link" href="https://github.com/Uttamchaudhary07/SubAI/archive/refs/tags/v3.0.0.zip">Download source</a>
+          <a class="button primary" href="https://github.com/Uttamchaudhary07/SubAI/releases/download/v3.0.0/SubAI-v3.0.0-macos-arm64.dmg">Download for Mac (.dmg)</a>
+          <a class="text-link" href="https://github.com/Uttamchaudhary07/SubAI/releases/download/v3.0.0/SubAI-v3.0.0-macos-arm64.zip">App ZIP</a>
+          <a class="text-link" href="https://github.com/Uttamchaudhary07/SubAI/archive/refs/tags/v3.0.0.zip">Source code</a>
         </div>
-        <p class="release-note">v3.0.0 · Apple Silicon · ZIP · Not notarized by Apple</p>
+        <p class="release-note">v3.0.0 · Apple Silicon · Not notarized by Apple</p>
       </div>
       <div class="setup-steps">
-        <h3>Set up desktop captions</h3>
+        <h3>Install from Finder</h3>
         <ol>
-          <li><strong>Open the app.</strong> Unzip the download and move Subtitle AI to Applications. macOS may require <a class="text-link" href="https://support.apple.com/en-us/102445">approval in Privacy &amp; Security</a>.</li>
-          <li><strong>Choose your audio.</strong> Use a microphone, or route your Mac’s playback through BlackHole 2ch.</li>
-          <li><strong>Start captioning.</strong> Select an input and subtitle language. The first run may download the speech model.</li>
+          <li>Open the downloaded <strong>.dmg</strong>. Drag <strong>Subtitle AI.app</strong> onto the <strong>Applications</strong> shortcut in the disk image.</li>
+          <li>Open <strong>Subtitle AI</strong> from Applications. macOS may ask for <a class="text-link" href="https://support.apple.com/en-us/102445">approval in Privacy &amp; Security</a>.</li>
+          <li>Install <strong>BlackHole 2ch</strong> and follow the audio setup below before starting subtitles.</li>
         </ol>
-        <a class="text-link" href="https://github.com/Uttamchaudhary07/SubAI/blob/v3.0.0/docs/SETUP_MAC.md">Read the macOS setup guide</a>
+        <a class="text-link" href="#audio-setup">Set up Mac audio</a>
+      </div>
+    </section>
+
+    <section class="setup audio-setup" id="audio-setup" aria-labelledby="audio-setup-title">
+      <div class="download-copy">
+        <p class="kicker">Audio setup</p>
+        <h2 id="audio-setup-title">Set up<br>BlackHole 2ch.</h2>
+        <p>BlackHole sends the audio from videos and other Mac apps to SubAI. A Multi-Output Device lets you keep listening through your speakers or headphones.</p>
+        <div class="download-actions">
+          <a class="button primary" href="https://existential.audio/downloads/BlackHole2ch-0.7.1.pkg">Download BlackHole 2ch (.pkg)</a>
+        </div>
+        <p class="release-note">Provided by <a class="text-link" href="https://existential.audio/blackhole/">Existential Audio</a></p>
+      </div>
+      <div class="setup-steps">
+        <h3>Route audio and start captions</h3>
+        <ol>
+          <li><strong>Install BlackHole.</strong> Quit apps that are playing or recording audio. Open the downloaded BlackHole 2ch <strong>.pkg</strong>, complete the installer, and restart your Mac.</li>
+          <li><strong>Create a Multi-Output Device.</strong> Open <strong>Audio MIDI Setup</strong> using Spotlight. If needed, choose <strong>Window → Show Audio Devices</strong>. Click <strong>+</strong> and select <strong>Create Multi-Output Device</strong>.</li>
+          <li><strong>Choose both outputs.</strong> Check your speakers or headphones and <strong>BlackHole 2ch</strong>. Set the speakers or headphones as the primary device. Enable <strong>Drift Correction</strong> for BlackHole 2ch.</li>
+          <li><strong>Send macOS audio to it.</strong> Open <strong>System Settings → Sound → Output</strong> and select your new <strong>Multi-Output Device</strong>.</li>
+          <li><strong>Start SubAI.</strong> Open Subtitle AI and check that <strong>Capture source</strong> shows <strong>BlackHole 2ch</strong>. Set <strong>Input language</strong> to <strong>Auto detect</strong> and <strong>Subtitle language</strong> to <strong>Original</strong> or <strong>English</strong>. Click <strong>Start subtitles</strong> and play a video. After the model loads, the <strong>Audio level</strong> meter should move.</li>
+        </ol>
+        <p class="setup-tip">Keep an internet connection for the first model download. If macOS asks for microphone access, allow it so SubAI can read the BlackHole input.</p>
+        <details>
+          <summary>BlackHole is missing or the audio meter stays at zero</summary>
+          <p>Restart the Mac after installing BlackHole and reopen SubAI. Check that macOS is outputting to the Multi-Output Device and that BlackHole 2ch is selected inside SubAI. Play a video to test again.</p>
+        </details>
+        <p class="setup-reference"><a class="text-link" href="https://github.com/ExistentialAudio/BlackHole/wiki/Multi-Output-Device">BlackHole setup guide with screenshots</a></p>
       </div>
     </section>
   </main>

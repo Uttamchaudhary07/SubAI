@@ -86,3 +86,10 @@ select { appearance: none; background: #202326; border: 1px solid #3d4247; borde
   .hero { padding-block: 3.5rem; }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
+.audio-setup { border-top: 0; }
+.setup-tip, .setup-steps details p { color: var(--muted); line-height: 1.55; }
+.setup-steps details { border-top: 1px solid var(--border); padding-top: .9rem; margin-top: 1rem; }
+.setup-steps summary { cursor: pointer; font-weight: 650; line-height: 1.45; }
+.setup-steps details p { margin: .7rem 0 0; }
+.setup-reference { margin: 1rem 0 0; }
