@@ -23,6 +23,71 @@ def normalize_text(text: str) -> str:
     return " ".join(str(text).replace("\n", " ").split()).strip()
 
 
+# Known Whisper hallucination phrases produced on near-silence or common
+# YouTube audio (subscribe prompts, end cards, etc.).  Any ASR output that
+# matches one of these patterns exactly (case-insensitive) is silently dropped.
+# The list is deliberately short and exact — do not add partial matches.
+_HALLUCINATION_BLOCKLIST: frozenset[str] = frozenset({
+    "subscribe",
+    "please subscribe",
+    "please subscribe to my channel",
+    "like and subscribe",
+    "like, comment and subscribe",
+    "thank you for watching",
+    "thanks for watching",
+    "thank you for watching!",
+    "thanks for watching!",
+    "don't forget to subscribe",
+    "don't forget to like and subscribe",
+    "subtitles by",
+    "subtitles by dothraki",
+    "www.mooji.org",
+    "translated by",
+    "transcript by",
+    "transcribed by",
+    "amara.org",
+    "♪",
+    "♪♪",
+    "[music]",
+    "[applause]",
+    "[laughter]",
+    "[ music ]",
+    "[ applause ]",
+})
+
+
+def _has_excessive_repetition(text: str) -> bool:
+    """Return True if text contains degenerate character or word repetition loops."""
+    # Check if text contains CJK characters (Hiragana, Katakana, Han ideographs, Hangul)
+    is_cjk = bool(re.search(r'[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]', text))
+    if is_cjk:
+        # Spoken Japanese/Chinese commonly repeats 1-2 morphemes/words naturally
+        # (e.g. 'そうそうそうそう', 'はいはいはいはい', 'だんだんだんだん').
+        # Only flag if 1 to 4 characters repeat 5+ times total (initial + 4 repeats).
+        if re.search(r'([\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]{1,4}?)\1{4,}', text):
+            return True
+    else:
+        # Non-CJK: 1 to 4 characters/syllables repeating 4+ times total (initial + 3 repeats)
+        if re.search(r'(.{1,4}?)\1{3,}', text):
+            return True
+    # 3+ identical consecutive words
+    tokens = text.strip().split()
+    if len(tokens) >= 3:
+        for i in range(len(tokens) - 2):
+            if tokens[i].casefold() == tokens[i+1].casefold() == tokens[i+2].casefold():
+                return True
+    return False
+
+
+def _is_hallucination(text: str) -> bool:
+    """Return True if text is a known Whisper hallucination artifact or degenerate loop."""
+    t = text.strip().strip(".,!?…").casefold()
+    if t in _HALLUCINATION_BLOCKLIST:
+        return True
+    return _has_excessive_repetition(text)
+
+
+
 def word_tokens(text: str) -> list[str]:
     # Keep punctuation attached for natural display while making comparison
     # case-insensitive.
@@ -161,12 +226,15 @@ class SubtitlePipeline:
         )
 
         sr = self.s.sample_rate
-        capacity = int(self.s.stream_max_ms * sr / 1000)
-        self.buffer = RingBuffer(max(capacity, sr))
         self.hop_samples = int(self.s.stream_hop_ms * sr / 1000)
         self.start_samples = int(self.s.stream_start_ms * sr / 1000)
         self.context_samples = int(self.s.stream_context_ms * sr / 1000)
         self.max_samples = int(self.s.stream_max_ms * sr / 1000)
+        if self.s.input_language == "auto":
+            self.start_samples = max(self.start_samples, 3 * sr)
+            self.context_samples = max(self.context_samples, self.start_samples)
+            self.max_samples = max(self.max_samples, self.context_samples + sr)
+        self.buffer = RingBuffer(max(self.max_samples, sr))
 
         self.silence_flush = self.s.stream_silence_ms / 1000.0
         self.min_speech = self.s.stream_min_speech_ms / 1000.0
@@ -178,20 +246,30 @@ class SubtitlePipeline:
         self.last_inference = 0.0
 
         self.stabilizer = WordStabilizer(self.s.stabilization_repeats)
+        self._pending_drops = 0
         self._last_visible = ""
         self._last_original = ""
         self._last_language = "unknown"
         self._detected_language = None
+        self._lang_candidate: str | None = None
+        self._lang_candidate_count: int = 0
 
+        self._last_subtitle_time = None
         self._metrics = {
             "audio_seconds": 0.0,
             "dropped_audio_chunks": 0,
+            "queue_stalls": 0,
+            "stalls_recovered": 0,
             "asr_calls": 0,
             "subtitle_count": 0,
+            "vad_ms": 0.0,
             "last_asr_ms": 0.0,
             "avg_asr_ms": 0.0,
+            "merge_ms": 0.0,
+            "e2e_latency_ms": 0.0,
             "queue_depth": 0,
             "buffer_ms": 0.0,
+            "time_since_last_subtitle": 0.0,
             "first_audio_at": None,
             "first_subtitle_at": None,
         }
@@ -244,8 +322,10 @@ class SubtitlePipeline:
             # The level meter is UI feedback only; do not use it as VAD state.
             self.level_emit(level)
 
-        self._metric("audio_seconds", add=len(x) / self.s.sample_rate)
-        self._metric("queue_depth", value=self.q.qsize())
+        # Do NOT call _metric() here: _metric() acquires _metrics_lock, which
+        # involves GIL contention and a Python lock acquisition from inside the
+        # PortAudio C callback thread.  This adds non-deterministic latency to
+        # the real-time audio path.  Metrics are updated in _run() instead.
 
         try:
             self.q.put_nowait(x)
@@ -258,20 +338,43 @@ class SubtitlePipeline:
                 self.q.put_nowait(x)
             except queue.Full:
                 pass
-            self._metric("dropped_audio_chunks", add=1)
+            # Record the drop on the ASR worker thread (via _run), not here.
+            # Simple integer increment is lock-free and thread-safe in CPython (NF-03).
+            self._pending_drops += 1
 
     def stop(self):
+        # Signal the run loop to exit.
         self.stop_event.set()
+
+        # Drain the queue so the worker unblocks from q.get() immediately.
+        # Send a small silent sentinel to ensure the worker wakes up if it is
+        # blocked on q.get(timeout=...).
         try:
             self.q.put_nowait(np.zeros(1, dtype=np.float32))
         except queue.Full:
             pass
 
+        # Wait for the worker to exit.  ASR inference on a large model can
+        # take several seconds; 5 s gives it time to finish the current window
+        # without leaving a dangling thread that holds the model.
+        thread_exited = True
         if self.thread and self.thread.is_alive():
-            self.thread.join(timeout=2.0)
+            self.thread.join(timeout=5.0)
+            if self.thread.is_alive():
+                thread_exited = False
+                # Thread did not finish in time.  Log but do not crash; the
+                # thread is a daemon and will be killed at process exit.
+                import logging
+                logging.getLogger(__name__).warning(
+                    "ASR worker thread did not stop within 5 s; "
+                    "deferring ASR close to avoid tearing down active inference (NF-05)."
+                )
         self.thread = None
 
-        if self.asr:
+        # Only close the ASR model if the thread has actually exited (NF-05).
+        # Closing while the thread is still executing inside CTranslate2 /
+        # FasterWhisper can cause a segmentation fault or native abort.
+        if thread_exited and self.asr:
             try:
                 self.asr.close()
             finally:
@@ -280,31 +383,95 @@ class SubtitlePipeline:
         self.buffer.clear()
         self.stabilizer.reset()
         self.speech_seen = False
+        self._detected_language = None
+        self._lang_candidate = None
+        self._lang_candidate_count = 0
+
+    def set_languages(self, input_lang: str, subtitle_lang: str):
+        self.s.input_language = input_lang
+        self.s.subtitle_language = subtitle_lang
+        sr = self.s.sample_rate
+        if input_lang == "auto":
+            self.start_samples = max(int(self.s.stream_start_ms * sr / 1000), 3 * sr)
+            self.context_samples = max(int(self.s.stream_context_ms * sr / 1000), self.start_samples)
+            self.max_samples = max(int(self.s.stream_max_ms * sr / 1000), self.context_samples + sr)
+            self._detected_language = None
+            self._lang_candidate = None
+            self._lang_candidate_count = 0
+        else:
+            self.start_samples = int(self.s.stream_start_ms * sr / 1000)
+            self.context_samples = int(self.s.stream_context_ms * sr / 1000)
+            self.max_samples = int(self.s.stream_max_ms * sr / 1000)
+            self._detected_language = input_lang
+            self._lang_candidate = input_lang
+            self._lang_candidate_count = 2
 
     def _run(self):
+        import logging
+        log = logging.getLogger(__name__)
+
         while not self.stop_event.is_set():
             try:
-                audio = self.q.get(timeout=0.05)
+                first_chunk = self.q.get(timeout=0.04)
             except queue.Empty:
+                if self.stop_event.is_set():
+                    break
+                now = time.monotonic()
+                if self._last_subtitle_time:
+                    self._metric("time_since_last_subtitle", value=now - self._last_subtitle_time)
                 continue
 
             if self.stop_event.is_set():
                 break
 
-            self.buffer.append(audio)
+            chunks = [first_chunk]
+            while True:
+                try:
+                    chunks.append(self.q.get_nowait())
+                except queue.Empty:
+                    break
+
+            # Bounded queue & fresh audio prioritization:
+            # During normal ASR inference (300-800 ms), 10-30 chunks accumulate.
+            # Never drop normal chunks. Only drop if queue backlog exceeds 120 chunks
+            # (~3.8 s severe system stall) to prevent memory runaway.
+            if len(chunks) > 120:
+                dropped = len(chunks) - 50
+                self._pending_drops += dropped
+                chunks = chunks[-50:]
+                self._metric("queue_stalls", add=1)
+
+            total_added = 0
+            for chunk in chunks:
+                self.buffer.append(chunk)
+                total_added += len(chunk)
+
             now = time.monotonic()
+            if self._last_subtitle_time:
+                self._metric("time_since_last_subtitle", value=now - self._last_subtitle_time)
+
+            chunk_seconds = total_added / self.s.sample_rate
+            self._metric("audio_seconds", add=chunk_seconds)
             self._metric("queue_depth", value=self.q.qsize())
             self._metric("buffer_ms", value=self.buffer.size * 1000.0 / self.s.sample_rate)
 
+            # Drain any drop counts recorded by push()
+            if self._pending_drops:
+                drops = self._pending_drops
+                self._pending_drops = 0
+                self._metric("dropped_audio_chunks", add=drops)
+
+            vad_t0 = time.perf_counter()
             hop = self.buffer.tail(max(self.hop_samples, self.s.sample_rate // 20))
             voice = self.vad.has_speech(hop)
+            vad_dur = (time.perf_counter() - vad_t0) * 1000.0
+            self._metric("vad_ms", value=vad_dur)
 
             if voice:
                 if not self.speech_seen:
                     self.speech_seen = True
                     self.speech_start = now
                     self.stabilizer.reset()
-                    self._detected_language = None
                     self._last_original = ""
                 self.last_voice_time = now
 
@@ -314,6 +481,14 @@ class SubtitlePipeline:
             speech_age = now - self.speech_start
             silence_age = now - self.last_voice_time
 
+            # Reset locked language after prolonged silence (> 12 s)
+            if silence_age > 12.0 and self._detected_language is not None:
+                self._detected_language = None
+                self._lang_candidate = None
+                self._lang_candidate_count = 0
+
+            # Rolling transcription (Items 7, 17):
+            # Transcribe as soon as start_samples is reached, then continuously every inference_interval
             if (
                 self.buffer.size >= self.start_samples
                 and now - self.last_inference >= self.inference_interval
@@ -327,16 +502,40 @@ class SubtitlePipeline:
             if speech_ended and speech_age >= self.min_speech:
                 if self.buffer.size >= self.start_samples:
                     self._transcribe(self.buffer.tail(self.context_samples))
+                elif self.s.input_language == "auto":
+                    self._status("Auto detect needs more speech — select a language for short clips")
+                # Preserve a 400 ms pre-speech tail (Item 2) so the next phrase onset is not lost
+                pre_tail = self.buffer.tail(int(0.4 * self.s.sample_rate))
                 self.buffer.clear()
+                self.buffer.append(pre_tail)
                 self.speech_seen = False
                 self.stabilizer.reset()
                 self._last_original = ""
             elif hard_limit:
-                # Retain a short tail to bridge a long sentence without allowing
-                # the context or inference cost to grow forever.
-                tail = self.buffer.tail(max(self.context_samples // 2, self.start_samples))
+                # Retain a full context_samples tail (Item 18) to preserve words straddling boundaries
+                tail = self.buffer.tail(self.context_samples)
                 self.buffer = RingBuffer(self.max_samples)
                 self.buffer.append(tail)
+
+            # Stall diagnostics & auto-recovery (Items 24, 25):
+            # If speech is ongoing and buffer has audio but inference hasn't run in > 3.5s
+            if (
+                self.speech_seen
+                and (now - self.last_inference > 3.5)
+                and self.buffer.size >= self.start_samples
+            ):
+                time_since_sub = (now - self._last_subtitle_time) if self._last_subtitle_time else 0.0
+                hop_rms = float(np.sqrt(np.mean(hop * hop) + 1e-12))
+                log.warning(
+                    f"[STALL DIAGNOSTIC] ASR stall detected: queue_size={self.q.qsize()}, "
+                    f"buffer_ms={self.buffer.size * 1000.0 / self.s.sample_rate:.0f}, "
+                    f"audio_rms={hop_rms:.4f}, silence_age={silence_age:.2f}s, "
+                    f"time_since_last_sub={time_since_sub:.2f}s, "
+                    f"last_asr_ms={self._metrics.get('last_asr_ms', 0):.0f}"
+                )
+                self._metric("stalls_recovered", add=1)
+                self.last_inference = now
+                self._transcribe(self.buffer.tail(self.context_samples))
 
     def _transcribe(self, audio):
         if self.stop_event.is_set() or self.asr is None:
@@ -346,9 +545,11 @@ class SubtitlePipeline:
             self._status("Transcribing…")
             prepared = self._prepare_asr_audio(audio)
             started = time.perf_counter()
+
+            # Auto must inspect current audio, including after a video/language
+            # change. Forcing the old detected ID makes change detection impossible.
             lang_for_asr = self.s.input_language
-            if self.s.input_language == "auto" and self._detected_language:
-                lang_for_asr = self._detected_language
+
             result = self.asr.transcribe_result(
                 prepared,
                 lang_for_asr,
@@ -357,8 +558,38 @@ class SubtitlePipeline:
             )
             elapsed = (time.perf_counter() - started) * 1000.0
 
+            # Silence / Noise Rejection:
+            # 1. Reject if Whisper confidence indicates non-speech.
+            # Non-Latin / CJK languages (ja, zh, ko, hi, ne) naturally produce higher
+            # no_speech_probability scores (0.45-0.65) on conversational speech.
+            # Only reject if probability is genuinely indicating non-speech.
+            lang_hint = result.language or self.s.input_language
+            is_multilingual = lang_hint in ("ja", "zh", "ko", "hi", "ne")
+            no_speech_limit = 0.70 if is_multilingual else 0.65
+            if result.no_speech_probability > no_speech_limit:
+                self._status("Listening")
+                return
+
+            # 2. Reject if average log probability is low (unconfident guess on noise).
+            # CJK / non-Latin models distribute probability across a much larger subword
+            # vocabulary and translation entropy; avg_logprob between -1.15 and -1.45 is
+            # typical and valid for Japanese/Chinese.
+            logprob_limit = -1.50 if is_multilingual else -1.25
+            if getattr(result, "avg_logprob", 0.0) < logprob_limit:
+                self._status("Listening")
+                return
+
+            # 3. Reject if compression ratio indicates degenerate repetition
+            if getattr(result, "compression_ratio", 1.0) > 2.4:
+                self._status("Listening")
+                return
+
             text = normalize_text(result.text)
             if not text:
+                self._status("Listening")
+                return
+            # Drop known Whisper hallucination artifacts or repetitive loops
+            if _is_hallucination(text):
                 self._status("Listening")
                 return
 
@@ -370,19 +601,41 @@ class SubtitlePipeline:
                 self._metrics["avg_asr_ms"] = ((prev * (calls - 1)) + elapsed) / calls
 
             lang = result.language or "unknown"
+            # In auto mode, only accept the 6 supported languages; reject rare hallucinatory languages
+            supported_langs = {"en", "hi", "ne", "ja", "ko", "zh"}
+            if self.s.input_language == "auto" and lang not in supported_langs:
+                self._status("Listening")
+                return
+            # Language locking: require two consecutive windows to agree on the
+            # same non-trivial language before committing.  This prevents a
+            # single short window (e.g. the first 0.65 s of a clip) from locking
+            # onto the wrong language and producing garbage for the entire session.
             if self.s.input_language == "auto" and lang not in ("unknown", ""):
-                self._detected_language = lang
-            # Do NOT display only the stabilizer's common prefix here.
-            # That was the source of dropped connecting words such as:
-            #   "France" -> "France to Spain"
-            # becoming only "France".
-            #
-            # The ASR window is a hypothesis. Display the newest hypothesis and
-            # use the merger only to bridge window shifts / suppress regressions.
-            # Stabilization remains available for future commit/rollback logic,
-            # but it must never truncate the live hypothesis.
+                if self._detected_language is not None:
+                    if lang != self._detected_language:
+                        if lang == self._lang_candidate:
+                            self._lang_candidate_count += 1
+                            if self._lang_candidate_count >= 2:
+                                self._detected_language = lang
+                        else:
+                            self._lang_candidate = lang
+                            self._lang_candidate_count = 1
+                else:
+                    if lang == self._lang_candidate:
+                        self._lang_candidate_count += 1
+                        if self._lang_candidate_count >= 2:
+                            self._detected_language = lang
+                    else:
+                        self._lang_candidate = lang
+                        self._lang_candidate_count = 1
+
+            merge_start = time.perf_counter()
+            # Stabilization remains available for future commit/rollback logic, but it must never truncate the live hypothesis.
             _stable, _partial = self.stabilizer.update(text)
             visible = self._merge_hypothesis(text)
+            merge_elapsed = (time.perf_counter() - merge_start) * 1000.0
+            self._metric("merge_ms", value=merge_elapsed)
+
             if len(word_tokens(visible)) < 1:
                 return
 
@@ -402,6 +655,12 @@ class SubtitlePipeline:
             if out.casefold() == self._last_visible.casefold():
                 return
 
+            vad_time = self._metrics.get("vad_ms", 0.0)
+            e2e_ms = elapsed + merge_elapsed + vad_time
+            self._metric("e2e_latency_ms", value=e2e_ms)
+            self._metric("time_since_last_subtitle", value=0.0)
+            self._last_subtitle_time = time.monotonic()
+
             self._last_visible = out
             self._last_original = text
             self._last_language = lang
@@ -418,13 +677,29 @@ class SubtitlePipeline:
                     "language": lang,
                     "media_time": media_time,
                     "inference_ms": elapsed,
+                    "e2e_ms": e2e_ms,
+                    "vad_ms": vad_time,
+                    "merge_ms": merge_elapsed,
                 })
-            self._status(f"Live · {elapsed:.0f} ms ASR")
+            self._status(f"Live · {elapsed:.0f} ms ASR (E2E: {e2e_ms:.0f} ms)")
 
         except Exception as exc:
             self._status(f"Transcription error: {exc}")
 
     def _merge_hypothesis(self, current: str) -> str:
+        # CJK scripts (Japanese, Chinese, Korean) have no word spaces, so the
+        # space-split overlap logic produces garbage and truncates sentences.
+        # For any text that is predominantly CJK, just return the new hypothesis
+        # directly — the ASR output is already the best we have.
+        _CJK_RE = re.compile(
+            r'[\u3000-\u9fff\ua000-\ua4ff\uac00-\ud7ff\uf900-\ufaff'
+            r'\ufe30-\ufe4f\uff00-\uffef\u3400-\u4dbf\U00020000-\U0002a6df]'
+        )
+        cjk_chars = len(_CJK_RE.findall(current))
+        total_chars = len(current.replace(" ", ""))
+        if total_chars > 0 and cjk_chars / total_chars > 0.3:
+            return current
+
         current_words = word_tokens(current)
         previous_words = word_tokens(self._last_visible)
         if not previous_words:
@@ -466,8 +741,11 @@ class SubtitlePipeline:
         if not x.size:
             return x
         rms = float(np.sqrt(np.mean(x * x) + 1e-12))
-        if 0.0015 <= rms < 0.03:
-            gain = min(5.0, 0.03 / max(rms, 1e-6))
+        # Only normalize speech that is already audible (RMS 0.003–0.03).
+        # Below 0.003 is background noise or silence — boosting it amplifies noise
+        # into hallucination territory.
+        if 0.003 <= rms < 0.03:
+            gain = min(3.5, 0.025 / max(rms, 1e-6))
             x = np.clip(x * gain, -1.0, 1.0)
         return x
 

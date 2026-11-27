@@ -15,15 +15,18 @@ class BrowserAudioServer:
         self.port = int(port)
         self.on_audio = on_audio
         self.on_status = on_status
-        self._loop = None
-        self._thread = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
         self._server = None
-        self._stop = threading.Event()
+        self._stop_thread = threading.Event()
+        # asyncio.Event is created inside the event loop and signalled from
+        # outside via call_soon_threadsafe; this avoids polling (F-07).
+        self._stop_loop: asyncio.Event | None = None
 
     def start(self):
         if self._thread and self._thread.is_alive():
             return
-        self._stop.clear()
+        self._stop_thread.clear()
         self._thread = threading.Thread(target=self._run, name="browser-audio-ws", daemon=True)
         self._thread.start()
 
@@ -51,12 +54,17 @@ class BrowserAudioServer:
             except Exception as exc:
                 self._status(f"Browser audio disconnected: {exc}")
 
+        # Create the asyncio stop Event inside the running loop so it is
+        # associated with the correct event loop (required on Python 3.10+).
+        self._stop_loop = asyncio.Event()
         try:
+            # Cache the loop reference before awaiting serve() so stop() can
+            # always signal it (F-07).
             self._loop = asyncio.get_running_loop()
             self._server = await serve(handler, self.host, self.port, max_size=2**20)
             self._status(f"Browser audio IPC listening on {self.host}:{self.port}")
-            while not self._stop.is_set():
-                await asyncio.sleep(0.25)
+            # Wait until stop() signals the event — no polling required.
+            await self._stop_loop.wait()
         except Exception as exc:
             self._status(f"Browser audio server error: {exc}")
         finally:
@@ -70,10 +78,17 @@ class BrowserAudioServer:
             self.on_status(text)
 
     def stop(self):
-        self._stop.set()
-        if self._loop:
-            self._loop.call_soon_threadsafe(lambda: None)
+        self._stop_thread.set()
+        loop = self._loop
+        stop_event = self._stop_loop
+        if loop is not None and stop_event is not None:
+            # Signal the asyncio event from the calling (non-async) thread.
+            # call_soon_threadsafe is safe to call from any thread.
+            loop.call_soon_threadsafe(stop_event.set)
         if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=1.5)
+            # 2 s is sufficient now that the loop wakes immediately on the event.
+            self._thread.join(timeout=2.0)
         self._thread = None
         self._loop = None
+        self._stop_loop = None
+

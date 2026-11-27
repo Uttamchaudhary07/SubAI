@@ -12,6 +12,10 @@ class AudioDevice:
     max_output_channels: int
     default_samplerate: float
 
+    @property
+    def host_api(self) -> str:
+        return self.hostapi
+
 class AudioSource(Protocol):
     def start(self, callback: Callable[[np.ndarray], None]) -> None: ...
     def stop(self) -> None: ...

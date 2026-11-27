@@ -9,17 +9,32 @@ log = logging.getLogger(__name__)
 
 def _native_nswindow(widget):
     """Return the AppKit NSWindow backing a Qt widget."""
-    if sys.platform != "darwin":
+    if sys.platform != "darwin" or widget is None:
         return None
     try:
-        from AppKit import NSApp
+        import objc
+        wid = int(widget.winId())
+        if not wid:
+            return None
+        # On macOS, Qt widget.winId() returns a pointer to the native QNSView.
+        view = objc.objc_object(c_void_p=wid)
+        if hasattr(view, "window"):
+            win = view.window()
+            if win is not None:
+                return win
+    except Exception:
+        pass
 
+    try:
+        import objc
+        from AppKit import NSApp
         wid = int(widget.winId())
         for window in NSApp.windows():
-            if int(window.windowNumber()) == wid:
+            cv = window.contentView()
+            if cv is not None and int(objc.pyobjc_id(cv)) == wid:
                 return window
     except Exception:
-        return None
+        pass
     return None
 
 

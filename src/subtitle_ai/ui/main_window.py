@@ -3,16 +3,20 @@ from __future__ import annotations
 import sys
 from PySide6.QtCore import Signal, QTimer
 from PySide6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QFormLayout, QComboBox, QSpinBox,
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QFormLayout, QComboBox, QSpinBox,
     QPushButton, QLabel, QCheckBox, QHBoxLayout, QGroupBox, QMessageBox,
     QProgressBar
 )
 from subtitle_ai.audio.devices import list_devices
 
 LANGS = [
-    ("Auto detect", "auto"), ("English", "en"), ("Hindi", "hi"), ("Nepali", "ne"),
-    ("Spanish", "es"), ("French", "fr"), ("German", "de"), ("Japanese", "ja"),
-    ("Korean", "ko"), ("Chinese", "zh"),
+    ("Auto detect",  "auto"),
+    ("English",      "en"),
+    ("Hindi",        "hi"),
+    ("Nepali",       "ne"),
+    ("Japanese",     "ja"),
+    ("Korean",       "ko"),
+    ("Chinese",      "zh"),
 ]
 
 
@@ -20,11 +24,14 @@ class MainWindow(QMainWindow):
     start_requested = Signal()
     stop_requested = Signal()
     preview_requested = Signal()
+    language_changed = Signal(str, str)
 
     def __init__(self, settings):
         super().__init__()
         self.s = settings
         self._last_level = 0.0
+        self._capture_status = "Ready"
+        self._audio_warning = "● No audio — play media and check macOS Multi-Output routing"
         self.setWindowTitle("Subtitle AI")
         self.setMinimumWidth(620)
         self._build()
@@ -48,24 +55,21 @@ class MainWindow(QMainWindow):
         form = QFormLayout(box)
 
         self.device = QComboBox()
-        self.devices = list_devices(input_only=(sys.platform == "darwin"))
-        for d in self.devices:
-            self.device.addItem(f"{d.name}  ·  {d.hostapi}", d.index)
-
-        if self.s.audio_device is not None:
-            ix = self.device.findData(self.s.audio_device)
-            if ix >= 0:
-                self.device.setCurrentIndex(ix)
-        elif sys.platform == "darwin":
-            for i in range(self.device.count()):
-                if "blackhole" in self.device.itemText(i).lower():
-                    self.device.setCurrentIndex(i)
-                    break
+        self.devices = []
+        self._refresh_capture_devices()
+        self.device.setToolTip(
+            "Capture BlackHole only. Multi-Output Device belongs in macOS Sound Output, "
+            "not here. Device numbers can change when headphones reconnect."
+        )
         form.addRow("Capture source", self.device)
 
         self.engine = QComboBox()
         self.engine.addItem("Faster-Whisper live accuracy", "faster_whisper")
         self.engine.addItem("Whisper.cpp native stream", "whispercpp_stream")
+        self.engine.setToolTip(
+            "Native SDL streaming requires a specific input language. "
+            "Auto detect uses Faster-Whisper so it can detect language changes."
+        )
         self.engine.setCurrentIndex(
             0 if self.s.asr_engine == "faster_whisper" else 1
         )
@@ -81,6 +85,7 @@ class MainWindow(QMainWindow):
         for a, b in LANGS:
             self.input.addItem(a, b)
         self.input.setCurrentIndex(max(0, self.input.findData(self.s.input_language)))
+        self.input.currentIndexChanged.connect(self._on_language_changed)
         form.addRow("Input language", self.input)
 
         self.output = QComboBox()
@@ -88,6 +93,7 @@ class MainWindow(QMainWindow):
         for a, b in LANGS[1:]:
             self.output.addItem(a, b)
         self.output.setCurrentIndex(max(0, self.output.findData(self.s.subtitle_language)))
+        self.output.currentIndexChanged.connect(self._on_language_changed)
         form.addRow("Subtitle language", self.output)
 
         self.model = QComboBox()
@@ -127,7 +133,27 @@ class MainWindow(QMainWindow):
         self.desktop.addItem("All desktops / Spaces", "all")
         self.desktop.addItem("Current desktop / Space", "current")
         self.desktop.setCurrentIndex(0 if self.s.desktop_mode == "all" else 1)
+        self.desktop.setToolTip(
+            "All desktops / Spaces: The subtitle overlay appears on every macOS Space\n"
+            "simultaneously, including the Space where Brave or your video app is running.\n"
+            "This is the recommended setting and uses the standard macOS overlay API.\n\n"
+            "Current desktop / Space: The overlay only appears on the Space where\n"
+            "Subtitle AI itself is running. Use this if you prefer not to see the overlay\n"
+            "when you switch to other Spaces."
+        )
         af.addRow("Desktop", self.desktop)
+
+        self.display_combo = QComboBox()
+        self.display_combo.addItem("Auto (screen with mouse)", -1)
+        screens = QApplication.screens()
+        for i, sc in enumerate(screens):
+            name = sc.name() or f"Display {i+1}"
+            geom = sc.geometry()
+            self.display_combo.addItem(f"{name} ({geom.width()}x{geom.height()})", i)
+        cur_display = getattr(self.s, "target_display", -1)
+        idx = self.display_combo.findData(cur_display)
+        self.display_combo.setCurrentIndex(max(0, idx))
+        af.addRow("Target display", self.display_combo)
 
         self.click = QCheckBox("Click-through overlay")
         self.click.setChecked(self.s.click_through)
@@ -182,8 +208,45 @@ class MainWindow(QMainWindow):
     def current_audio_device(self):
         return self.device.currentData()
 
+    def _refresh_capture_devices(self):
+        wanted = self.s.audio_device_name
+        for device in self.devices:
+            if device.index == self.current_audio_device():
+                wanted = device.name
+                break
+        self.devices = list_devices(input_only=(sys.platform == "darwin"))
+        if sys.platform == "darwin":
+            # System-audio subtitles must never silently capture a microphone.
+            self.devices = [d for d in self.devices if d.name.casefold().startswith("blackhole")]
+        self.device.clear()
+        for d in self.devices:
+            self.device.addItem(f"{d.name}  ·  {d.hostapi}", d.index)
+        for i, d in enumerate(self.devices):
+            if d.name == wanted:
+                self.device.setCurrentIndex(i)
+                break
+        else:
+            # Legacy numeric selection is only used outside the BlackHole route.
+            if not wanted and sys.platform != "darwin":
+                ix = self.device.findData(self.s.audio_device)
+                if ix >= 0:
+                    self.device.setCurrentIndex(ix)
+        self.device.setEnabled(self.device.count() > 1)
+
+    def _on_language_changed(self):
+        in_lang = self.input.currentData() or "auto"
+        sub_lang = self.output.currentData() or "original"
+        self.s.input_language = in_lang
+        self.s.subtitle_language = sub_lang
+        self.s.save()
+        self.language_changed.emit(in_lang, sub_lang)
+
     def collect(self):
+        self._refresh_capture_devices()
         self.s.audio_device = self.current_audio_device()
+        self.s.audio_device_name = next(
+            (d.name for d in self.devices if d.index == self.s.audio_device), ""
+        )
         self.s.input_language = self.input.currentData()
         self.s.subtitle_language = self.output.currentData()
         self.s.whisper_model = self.model.currentText()
@@ -193,6 +256,7 @@ class MainWindow(QMainWindow):
         self.s.font_size = self.font.value()
         self.s.overlay_width = self.width.value()
         self.s.desktop_mode = self.desktop.currentData()
+        self.s.target_display = int(self.display_combo.currentData() if self.display_combo.currentData() is not None else -1)
         self.s.click_through = self.click.isChecked()
         self.s.integration_mode = self.integration.currentData()
         self.s.predictive_target_lead_s = self.lead.value() / 1000.0
@@ -206,12 +270,25 @@ class MainWindow(QMainWindow):
 
     def _start(self):
         self.collect()
+        if self.s.audio_device is None:
+            QMessageBox.warning(
+                self, "Audio source unavailable",
+                "BlackHole 2ch input was not found.\n\n"
+                "Steps to fix:\n"
+                "1. Install BlackHole 2ch (existingblackhole.com)\n"
+                "2. Open Audio MIDI Setup → create a Multi-Output Device\n"
+                "   containing your headphones/speakers AND BlackHole 2ch\n"
+                "3. Set macOS Sound → Output to that Multi-Output Device\n"
+                "4. Restart Subtitle AI",
+            )
+            return
         self.start.setEnabled(False)
         self.stop.setEnabled(True)
-        self.status.setText("● Starting…")
+        self.set_status("Loading model… (may take 20–60 s first time)")
         self._last_level = 0.0
         self._meter_elapsed = 0
-        self._meter_timer.start(500)
+        # NOTE: do NOT start _meter_timer here — model warmup can take 30+ s
+        # and would trigger the spurious "No audio" warning before capture opens.
         self.start_requested.emit()
 
     def _stop(self):
@@ -219,19 +296,28 @@ class MainWindow(QMainWindow):
         self.set_idle()
 
     def set_running(self):
-        self.status.setText("● Listening")
+        self.set_status("Listening")
+        # Loading/warming a model is not an audio-routing failure. Start the
+        # watchdog only after the worker has opened the capture source.
+        self._meter_elapsed = 0
+        self._meter_timer.start(500)
 
     def set_status(self, text):
+        self._capture_status = text
         self.status.setText("● " + text)
 
     def set_level(self, value):
         self._last_level = value
         self.level.setValue(max(0, min(100, int(value * 100))))
+        if value >= 0.001:
+            self._meter_elapsed = 0
+            if self.status.text() == self._audio_warning:
+                self.set_status(self._capture_status)
 
     def _watch_audio(self):
         self._meter_elapsed += 500
         if self._meter_elapsed >= 4000 and self._last_level < 0.001 and self.stop.isEnabled():
-            self.status.setText("● No audio received — check capture/routing")
+            self.status.setText(self._audio_warning)
 
     def set_idle(self):
         self._meter_timer.stop()

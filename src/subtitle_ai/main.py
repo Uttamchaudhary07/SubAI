@@ -4,7 +4,7 @@ import sys
 import time
 
 from PySide6.QtWidgets import QApplication
-from PySide6.QtCore import QThread, Signal, QObject, Qt
+from PySide6.QtCore import QThread, Signal, QObject, Qt, Slot
 
 from .config import Settings
 from .ui.main_window import MainWindow
@@ -20,10 +20,64 @@ class ControlBridge(QObject):
     stop_worker = Signal()
 
 
+class SubtitleEventRelay(QObject):
+    """Receives subtitle_event from the worker thread and dispatches IPC
+    broadcast on the main thread.
+
+    Qt signals connected to a slot whose owner lives in a different thread
+    use QueuedConnection automatically — the slot executes in the owner's
+    event loop, not in the emitting thread.  By placing this QObject in the
+    main thread (no moveToThread call) we guarantee that ipc.broadcast() and
+    coordinator mutations never run on the ASR worker thread.
+    """
+
+    # Re-emitted on the main thread so any further chained connections are
+    # also main-thread-safe.
+    dispatched = Signal(object)
+
+    def __init__(self, ipc_server, coordinator, parent=None):
+        super().__init__(parent)
+        self._ipc = ipc_server
+        self._coordinator = coordinator
+
+    @staticmethod
+    def _slot_type():
+        """Return Qt.AutoConnection — becomes QueuedConnection across threads."""
+        return Qt.AutoConnection
+
+    def connect_worker(self, worker):
+        worker.subtitle_event.connect(self._on_event, type=Qt.AutoConnection)
+
+    @staticmethod
+    def _safe_float(value):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    @Slot(object)
+    def _on_event(self, event):
+        """Always executes on the main thread (queued from worker thread)."""
+        if isinstance(event, dict):
+            media_time = self._safe_float(event.get("media_time"))
+            if media_time is not None:
+                self._coordinator.ready_until = max(
+                    self._coordinator.ready_until, media_time
+                )
+        self._ipc.broadcast(event)
+
+    @Slot()
+    def on_ready(self):
+        """Always executes on the main thread (queued from worker thread) (NF-02)."""
+        self._ipc.broadcast({"type": "engine.ready", "protocol": 1})
+
+
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Subtitle AI")
-    app.setQuitOnLastWindowClosed(False)
+    # There is no menu-bar or tray controller, so closing the only window must
+    # quit the application rather than leave an invisible process behind.
+    app.setQuitOnLastWindowClosed(True)
 
     settings = Settings.load()
     win = MainWindow(settings)
@@ -92,6 +146,11 @@ def main():
     browser_audio.start()
     bridge = ControlBridge()
 
+    # The relay lives on the main thread (no moveToThread).  When the worker
+    # emits subtitle_event from its thread, Qt uses QueuedConnection, so
+    # _on_event() runs in the main event loop — safe for IPC socket I/O.
+    relay = SubtitleEventRelay(ipc, coordinator)
+
     def start():
         if state["thread"] is not None:
             return
@@ -113,23 +172,18 @@ def main():
 
         thread.started.connect(worker.start)
         bridge.stop_worker.connect(worker.stop, type=Qt.QueuedConnection)
+        win.language_changed.connect(worker.update_languages, type=Qt.QueuedConnection)
 
         worker.ready.connect(win.set_running)
         worker.status.connect(win.set_status)
         worker.level.connect(win.set_level)
         worker.subtitle.connect(overlay.show_subtitle)
 
-        def on_subtitle_event(event):
-            media_time = event.get("media_time") if isinstance(event, dict) else None
-            if media_time is not None:
-                # A subtitle event marks the newest point for which the native
-                # engine has a rendered hypothesis. Browser predictive mode can
-                # use this as its conservative readiness watermark.
-                coordinator.ready_until = max(coordinator.ready_until, float(media_time))
-            ipc.broadcast(event)
+        # Route subtitle_event through the main-thread relay (F-04).
+        relay.connect_worker(worker)
 
-        worker.subtitle_event.connect(on_subtitle_event)
-        worker.ready.connect(lambda: ipc.broadcast({"type": "engine.ready", "protocol": 1}))
+        # engine.ready must also broadcast from the main thread via relay slot (NF-02).
+        worker.ready.connect(relay.on_ready, type=Qt.AutoConnection)
         worker.error.connect(win.set_error)
         worker.stopped.connect(thread.quit)
         worker.stopped.connect(win.set_idle)
@@ -158,9 +212,13 @@ def main():
             bridge.stop_worker.emit()
             thread = state["thread"]
             if thread is not None:
-                thread.quit()
-                thread.wait(2500)
+                # Let worker.stop finish its cleanup and emit stopped, which
+                # quits the QThread. Only force the event loop down on timeout.
+                if not thread.wait(6000):
+                    thread.quit()
+                    thread.wait(1000)
         overlay.stop_panel()
+
 
     win.start_requested.connect(start)
     win.stop_requested.connect(stop)

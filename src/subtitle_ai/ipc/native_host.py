@@ -19,8 +19,10 @@ def read_native_message(stream) -> dict:
     if len(header) != 4:
         raise EOFError
     length = struct.unpack("<I", header)[0]
-    if length > 64 * 1024 * 1024:
-        raise ValueError("native message too large")
+    # Chrome's Native Messaging protocol caps messages at 1 MB.
+    # Messages larger than this are invalid and we refuse them (F-18).
+    if length > 1_048_576:
+        raise ValueError("native message too large (> 1 MB)")
     payload = stream.read(length)
     if len(payload) != length:
         raise EOFError

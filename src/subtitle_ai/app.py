@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import numpy as np
 from PySide6.QtCore import QObject, Signal, Slot
 
 from .audio.sounddevice_source import SoundDeviceSource
@@ -24,15 +25,34 @@ class EngineWorker(QObject):
         self.native_stream = None
         self._media_time_fn = None
 
-    @Slot()
     def set_media_time_provider(self, provider):
+        """Set the callable used to retrieve the current media position.
+
+        Called directly from main.py before moveToThread() — not via a signal
+        connection.  No @Slot decorator is needed (F-20).
+        """
         self._media_time_fn = provider
 
     def push_external_audio(self, audio):
         if self.pipeline is not None:
             self.pipeline.push(audio)
 
+    @Slot(str, str)
+    def update_languages(self, input_lang: str, subtitle_lang: str):
+        self.s.input_language = input_lang
+        self.s.subtitle_language = subtitle_lang
+        if self.pipeline is not None:
+            self.pipeline.set_languages(input_lang, subtitle_lang)
+        auto_language = input_lang in ("auto", "", "original")
+        self.status.emit(
+            "Listening — Faster-Whisper · Auto language detection"
+            if auto_language else f"Listening — Faster-Whisper · {input_lang.upper()}"
+        )
+
     def set_external_audio_mode(self, enabled: bool):
+        if self.native_stream is not None:
+            # Native ASR continues to capture system audio via BlackHole.
+            return
         if self.audio is None:
             return
         if enabled:
@@ -57,10 +77,15 @@ class EngineWorker(QObject):
         except Exception:
             pass
 
+    def _emit_native_level(self, audio):
+        rms = float(np.sqrt(np.mean(audio * audio) + 1e-12)) if len(audio) else 0.0
+        self.level.emit(min(1.0, rms * 18.0))
+
     @Slot()
     def start(self):
         try:
-            if self.s.asr_engine == "whispercpp_stream":
+            auto_language = self.s.input_language in ("auto", "", "original")
+            if self.s.asr_engine == "whispercpp_stream" and not auto_language:
                 if not native_stream_available():
                     raise RuntimeError(
                         "Native streaming ASR is not installed.\n\n"
@@ -82,6 +107,14 @@ class EngineWorker(QObject):
                     on_status=self.status.emit,
                 )
                 self.native_stream.start()
+                # whispercpp does not expose captured PCM levels. Mirror the
+                # selected input with a lightweight stream for the UI meter.
+                self.audio = SoundDeviceSource(
+                    self.s.audio_device,
+                    self.s.audio_loopback,
+                    self.s.sample_rate,
+                )
+                self.audio.start(self._emit_native_level)
                 self.ready.emit()
                 self.status.emit("Listening — native streaming ASR")
                 return
@@ -104,7 +137,10 @@ class EngineWorker(QObject):
             self.audio.start(self.pipeline.push)
 
             self.ready.emit()
-            self.status.emit("Listening — fallback ASR")
+            self.status.emit(
+                "Listening — Faster-Whisper · Auto language detection"
+                if auto_language else "Listening — Faster-Whisper"
+            )
         except Exception as exc:
             self._cleanup()
             self.error.emit(str(exc))
@@ -119,16 +155,20 @@ class EngineWorker(QObject):
             self.stopped.emit()
 
     def _cleanup(self):
+        # Stop audio capture first so no new data enters the pipeline
+        # while it is shutting down.
         if self.audio:
             self.audio.stop()
             self.audio.close()
             self.audio = None
+        # Stop the native streaming session (blocks up to 2.5 s for the
+        # native stream_transcribe call to return).
         if self.native_stream:
             self.native_stream.stop()
             self.native_stream = None
-        self._media_time_fn = None
+        # Stop the Python pipeline (blocks up to 5 s for ASR inference).
         if self.pipeline:
             self.pipeline.stop()
             self.pipeline = None
-        self.native_stream = None
+        # Clear the media-time callback after both audio sources are gone.
         self._media_time_fn = None

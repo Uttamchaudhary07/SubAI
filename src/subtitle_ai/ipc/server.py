@@ -54,6 +54,11 @@ class LocalIPCServer:
             threading.Thread(target=self._client, args=(conn,), daemon=True).start()
 
     def _client(self, conn: socket.socket):
+        from .protocol import MAX_LINE
+        # If a client sends data without newlines, buf grows unboundedly.  Cap
+        # it at MAX_LINE: any client that exceeds this without sending a complete
+        # message is misbehaving and gets disconnected (F-17).
+        MAX_BUFFER = MAX_LINE
         buf = b""
         try:
             while not self._stop.is_set():
@@ -61,6 +66,9 @@ class LocalIPCServer:
                 if not data:
                     break
                 buf += data
+                if len(buf) > MAX_BUFFER and b"\n" not in buf:
+                    # Buffer overflow without a message terminator — abort.
+                    break
                 while b"\n" in buf:
                     line, buf = buf.split(b"\n", 1)
                     if not line:
@@ -79,7 +87,11 @@ class LocalIPCServer:
 
     @staticmethod
     def send(conn: socket.socket, message: dict) -> None:
-        conn.sendall(encode(message))
+        try:
+            conn.settimeout(0.5)
+            conn.sendall(encode(message))
+        except OSError:
+            pass
 
     def broadcast(self, message: dict) -> None:
         payload = encode(message)
@@ -87,7 +99,12 @@ class LocalIPCServer:
             clients = tuple(self._clients)
         for conn in clients:
             try:
+                # Set non-blocking so that if a client's receive buffer is full,
+                # the Qt main thread is never stalled waiting for socket buffer space (NF-01).
+                conn.setblocking(False)
                 conn.sendall(payload)
+            except (BlockingIOError, socket.timeout):
+                pass
             except OSError:
                 pass
 
