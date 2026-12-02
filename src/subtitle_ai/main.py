@@ -135,7 +135,6 @@ def main(*, smoke_test=False):
             reply({"type": "error", "error": f"unknown message type: {msg_type}"})
 
     ipc = LocalIPCServer(settings.browser_ipc_path, handle_ipc)
-    ipc.start()
 
     browser_audio = BrowserAudioServer(
         settings.browser_audio_host,
@@ -143,7 +142,11 @@ def main(*, smoke_test=False):
         lambda audio: state["worker"].push_external_audio(audio) if state["worker"] is not None else None,
         win.set_status,
     )
-    browser_audio.start()
+    # The extension control channel uses Unix sockets. Desktop capture on
+    # Windows runs independently through WASAPI.
+    if sys.platform != "win32":
+        ipc.start()
+        browser_audio.start()
     bridge = ControlBridge()
 
     # The relay lives on the main thread (no moveToThread).  When the worker
@@ -224,8 +227,9 @@ def main(*, smoke_test=False):
     win.stop_requested.connect(stop)
     win.preview_requested.connect(overlay.show_preview)
     app.aboutToQuit.connect(shutdown)
-    app.aboutToQuit.connect(ipc.stop)
-    app.aboutToQuit.connect(browser_audio.stop)
+    if sys.platform != "win32":
+        app.aboutToQuit.connect(ipc.stop)
+        app.aboutToQuit.connect(browser_audio.stop)
 
     win.show()
     if smoke_test:
