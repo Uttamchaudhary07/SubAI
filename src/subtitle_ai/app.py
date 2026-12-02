@@ -88,7 +88,7 @@ class EngineWorker(QObject):
     def start(self):
         try:
             auto_language = self.s.input_language in ("auto", "", "original")
-            if self.s.asr_engine == "whispercpp_stream" and not auto_language:
+            if sys.platform != "win32" and self.s.asr_engine == "whispercpp_stream" and not auto_language:
                 if not native_stream_available():
                     raise RuntimeError(
                         "Native streaming ASR is not installed.\n\n"

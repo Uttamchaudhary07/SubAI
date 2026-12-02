@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import fcntl
 import ctypes
 import multiprocessing
 import os
@@ -40,6 +39,8 @@ def _ensure_complete_model(utils, model_name: str, status=None) -> Path:
     lock_path = model_path.with_suffix(".bin.lock")
     size_path = model_path.with_suffix(".bin.size")
     url = utils.MODELS_URL[model_name]
+
+    import fcntl
 
     with lock_path.open("a+b") as lock_file:
         fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
