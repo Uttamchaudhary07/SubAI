@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import sys
+
 import numpy as np
 from PySide6.QtCore import QObject, Signal, Slot
 
 from .audio.sounddevice_source import SoundDeviceSource
+from .audio.windows_loopback import WindowsLoopbackSource
 from .pipeline import SubtitlePipeline
 from .asr.whispercpp_stream import WhisperCppStreamingSession, is_available as native_stream_available
 
@@ -129,11 +132,14 @@ class EngineWorker(QObject):
             )
             self.pipeline.start()
 
-            self.audio = SoundDeviceSource(
-                self.s.audio_device,
-                self.s.audio_loopback,
-                self.s.sample_rate,
-            )
+            if sys.platform == "win32":
+                self.audio = WindowsLoopbackSource(self.s.audio_device, self.s.sample_rate)
+            else:
+                self.audio = SoundDeviceSource(
+                    self.s.audio_device,
+                    self.s.audio_loopback,
+                    self.s.sample_rate,
+                )
             self.audio.start(self.pipeline.push)
 
             self.ready.emit()

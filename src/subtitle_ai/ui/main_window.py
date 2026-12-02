@@ -7,7 +7,8 @@ from PySide6.QtWidgets import (
     QPushButton, QLabel, QCheckBox, QHBoxLayout, QGroupBox, QMessageBox,
     QProgressBar
 )
-from subtitle_ai.audio.devices import list_devices, list_windows_loopbacks
+from subtitle_ai.audio.devices import list_devices
+from subtitle_ai.audio.windows_loopback import list_windows_loopbacks
 
 LANGS = [
     ("Auto detect",  "auto"),

@@ -44,21 +44,3 @@ def list_devices(input_only: bool = False) -> list[AudioDevice]:
             _log.warning("Skipping device %d (%s): %s", i, d.get("name", "?"), exc)
 
     return result
-
-
-def list_windows_loopbacks() -> list[AudioDevice]:
-    """List WASAPI playback captures, with the system default output first."""
-    devices = [
-        device for device in list_devices(input_only=True)
-        if device.hostapi == "Windows WASAPI"
-        and sd._lib.PaWasapi_IsLoopback(device.index) == 1
-    ]
-    if not devices:
-        return devices
-
-    wasapi = next(host for host in sd.query_hostapis() if host["name"] == "Windows WASAPI")
-    default_index = wasapi["default_output_device"]
-    if default_index >= 0:
-        default_name = sd.query_devices(default_index)["name"].casefold()
-        devices.sort(key=lambda device: device.name.casefold() != default_name + " [loopback]")
-    return devices
