@@ -4,7 +4,7 @@ import sys
 import time
 
 from PySide6.QtWidgets import QApplication
-from PySide6.QtCore import QThread, Signal, QObject, Qt, Slot
+from PySide6.QtCore import QThread, QTimer, Signal, QObject, Qt, Slot
 
 from .config import Settings
 from .ui.main_window import MainWindow
@@ -72,7 +72,7 @@ class SubtitleEventRelay(QObject):
         self._ipc.broadcast({"type": "engine.ready", "protocol": 1})
 
 
-def main():
+def main(*, smoke_test=False):
     app = QApplication(sys.argv)
     app.setApplicationName("Subtitle AI")
     # There is no menu-bar or tray controller, so closing the only window must
@@ -228,6 +228,8 @@ def main():
     app.aboutToQuit.connect(browser_audio.stop)
 
     win.show()
+    if smoke_test:
+        QTimer.singleShot(0, app.quit)
     return app.exec()
 
 

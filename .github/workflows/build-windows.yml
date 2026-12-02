@@ -32,17 +32,17 @@ jobs:
           $target = Join-Path $env:RUNNER_TEMP 'SubAI'
           $setup = Start-Process dist/SubAI-v3.0.0-windows-x64-setup.exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$target`"" -PassThru -Wait
           if ($setup.ExitCode -ne 0) { throw "Installer failed: $($setup.ExitCode)" }
-          $app = Start-Process (Join-Path $target 'SubAI.exe') -PassThru
-          try {
-              $deadline = (Get-Date).AddSeconds(75)
-              do {
-                  Start-Sleep -Seconds 1
-                  $app.Refresh()
-                  if ($app.HasExited) { throw "SubAI exited: $($app.ExitCode)" }
-              } until ($app.MainWindowTitle -eq 'Subtitle AI' -or (Get-Date) -ge $deadline)
-              if ($app.MainWindowTitle -ne 'Subtitle AI') { throw 'Subtitle AI window did not appear' }
-          } finally {
-              if (!$app.HasExited) { Stop-Process -Id $app.Id }
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          $log = Join-Path $env:RUNNER_TEMP 'subai-startup.log'
+          $app = Start-Process (Join-Path $target 'SubAI.exe') -ArgumentList '--smoke-test', $log -PassThru
+          if (!$app.WaitForExit(45000)) {
+              Stop-Process -Id $app.Id
+              if (Test-Path $log) { Get-Content $log }
+              throw 'SubAI startup timed out'
+          }
+          if (Test-Path $log) { Get-Content $log }
+          if ($app.ExitCode -ne 0 -or !(Test-Path $log) -or (Get-Content $log -Raw).Trim() -ne 'Ready') {
+              throw "SubAI startup failed: $($app.ExitCode)"
           }
       - uses: actions/upload-artifact@v4
         with:
