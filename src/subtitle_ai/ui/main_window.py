@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
     QPushButton, QLabel, QCheckBox, QHBoxLayout, QGroupBox, QMessageBox,
     QProgressBar
 )
-from subtitle_ai.audio.devices import list_devices
+from subtitle_ai.audio.devices import list_devices, list_windows_loopbacks
 
 LANGS = [
     ("Auto detect",  "auto"),
@@ -31,7 +31,11 @@ class MainWindow(QMainWindow):
         self.s = settings
         self._last_level = 0.0
         self._capture_status = "Ready"
-        self._audio_warning = "● No audio — play media and check macOS Multi-Output routing"
+        self._audio_warning = (
+            "● No audio — play media on the selected playback device"
+            if sys.platform == "win32"
+            else "● No audio — play media and check macOS Multi-Output routing"
+        )
         self.setWindowTitle("Subtitle AI")
         self.setMinimumWidth(620)
         self._build()
@@ -61,17 +65,20 @@ class MainWindow(QMainWindow):
             "Capture BlackHole only. Multi-Output Device belongs in macOS Sound Output, "
             "not here. Device numbers can change when headphones reconnect."
         )
+        if sys.platform == "win32":
+            self.device.setToolTip("Select the speakers or headphones playing the audio.")
         form.addRow("Capture source", self.device)
 
         self.engine = QComboBox()
         self.engine.addItem("Faster-Whisper live accuracy", "faster_whisper")
-        self.engine.addItem("Whisper.cpp native stream", "whispercpp_stream")
+        if sys.platform != "win32":
+            self.engine.addItem("Whisper.cpp native stream", "whispercpp_stream")
         self.engine.setToolTip(
             "Native SDL streaming requires a specific input language. "
             "Auto detect uses Faster-Whisper so it can detect language changes."
         )
         self.engine.setCurrentIndex(
-            0 if self.s.asr_engine == "faster_whisper" else 1
+            max(0, self.engine.findData(self.s.asr_engine))
         )
         form.addRow("ASR engine", self.engine)
 
@@ -141,7 +148,10 @@ class MainWindow(QMainWindow):
             "Subtitle AI itself is running. Use this if you prefer not to see the overlay\n"
             "when you switch to other Spaces."
         )
-        af.addRow("Desktop", self.desktop)
+        if sys.platform != "win32":
+            af.addRow("Desktop", self.desktop)
+        else:
+            self.desktop.hide()
 
         self.display_combo = QComboBox()
         self.display_combo.addItem("Auto (screen with mouse)", -1)
@@ -199,6 +209,11 @@ class MainWindow(QMainWindow):
             "speakers/headphones + BlackHole 2ch. Subtitle AI captures BlackHole while macOS continues "
             "playing through your normal audio device."
         )
+        if sys.platform == "win32":
+            self.note.setText(
+                "Choose your playback device, start subtitles, then play a video. "
+                "On first use, Subtitle AI may need to download the speech model."
+            )
         self.note.setWordWrap(True)
         self.note.setStyleSheet("color:#777;")
         outer.addWidget(self.note)
@@ -214,7 +229,10 @@ class MainWindow(QMainWindow):
             if device.index == self.current_audio_device():
                 wanted = device.name
                 break
-        self.devices = list_devices(input_only=(sys.platform == "darwin"))
+        if sys.platform == "win32":
+            self.devices = list_windows_loopbacks()
+        else:
+            self.devices = list_devices(input_only=(sys.platform == "darwin"))
         if sys.platform == "darwin":
             # System-audio subtitles must never silently capture a microphone.
             self.devices = [d for d in self.devices if d.name.casefold().startswith("blackhole")]
@@ -227,7 +245,7 @@ class MainWindow(QMainWindow):
                 break
         else:
             # Legacy numeric selection is only used outside the BlackHole route.
-            if not wanted and sys.platform != "darwin":
+            if not wanted and sys.platform not in ("darwin", "win32"):
                 ix = self.device.findData(self.s.audio_device)
                 if ix >= 0:
                     self.device.setCurrentIndex(ix)
@@ -271,6 +289,12 @@ class MainWindow(QMainWindow):
     def _start(self):
         self.collect()
         if self.s.audio_device is None:
+            if sys.platform == "win32":
+                QMessageBox.warning(
+                    self, "Audio source unavailable",
+                    "Connect speakers or headphones, then try Start subtitles again.",
+                )
+                return
             QMessageBox.warning(
                 self, "Audio source unavailable",
                 "BlackHole 2ch input was not found.\n\n"

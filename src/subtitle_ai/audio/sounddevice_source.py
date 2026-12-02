@@ -39,10 +39,9 @@ class SoundDeviceSource:
     def start(self, callback):
         self._callback = callback
         if self.device is None:
-            raise RuntimeError("No audio source selected. Select BlackHole 2ch on macOS.")
+            raise RuntimeError("No audio source selected.")
 
         is_macos = sys.platform == "darwin"
-        use_wasapi_loopback = bool(self.loopback and not is_macos)
 
         if is_macos:
             info = sd.query_devices(self.device)
@@ -56,25 +55,16 @@ class SoundDeviceSource:
             channels = min(2, channels)
             extra = None
         else:
-            direction = "output" if use_wasapi_loopback else "input"
-            info = sd.query_devices(self.device, direction)
+            # Windows WASAPI loopback endpoints are exposed as input devices.
+            info = sd.query_devices(self.device, "input")
             native = int(round(float(info.get("default_samplerate") or 48000)))
-            channels = int(info.get("max_input_channels", 0))
-            if use_wasapi_loopback:
-                channels = int(info.get("max_output_channels", 0)) or channels
-            channels = min(2, channels)
+            input_channels = int(info.get("max_input_channels", 0))
+            channels = input_channels if sys.platform == "win32" else min(2, input_channels)
             if channels < 1:
                 raise RuntimeError(
                     f"Selected audio source '{info.get('name', 'Unknown')}' cannot be captured."
                 )
-            extra = None
-            if use_wasapi_loopback:
-                try:
-                    host = sd.query_hostapis(info["hostapi"])["name"].upper()
-                    if "WASAPI" in host:
-                        extra = sd.WasapiSettings(loopback=True)
-                except Exception:
-                    extra = None
+            extra = sd.WasapiSettings(auto_convert=True) if sys.platform == "win32" else None
 
         self.native_samplerate = native
         self.native_channels = channels
@@ -110,7 +100,9 @@ class SoundDeviceSource:
             try:
                 raw = np.asarray(indata, dtype=np.float32)
                 if raw.ndim == 2:
-                    if raw.shape[1] >= 2:
+                    if raw.shape[1] > 2:
+                        x = np.mean(raw, axis=1, dtype=np.float32)
+                    elif raw.shape[1] == 2:
                         x = (raw[:, 0] + raw[:, 1]) * 0.5
                     else:
                         x = raw[:, 0]

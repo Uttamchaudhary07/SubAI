@@ -1,0 +1,51 @@
+name: Build Windows installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - codex/windows-installer
+    paths:
+      - '.github/workflows/build-windows.yml'
+      - 'packaging/**'
+      - 'src/**'
+      - 'tests/**'
+      - pyproject.toml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          architecture: x64
+      - name: Build and test the installer
+        run: ./packaging/build_windows.ps1
+      - name: Verify installed application launches
+        run: |
+          $target = Join-Path $env:RUNNER_TEMP 'SubAI'
+          $setup = Start-Process dist/SubAI-v3.0.0-windows-x64-setup.exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$target`"" -PassThru -Wait
+          if ($setup.ExitCode -ne 0) { throw "Installer failed: $($setup.ExitCode)" }
+          $app = Start-Process (Join-Path $target 'SubAI.exe') -PassThru
+          try {
+              $deadline = (Get-Date).AddSeconds(75)
+              do {
+                  Start-Sleep -Seconds 1
+                  $app.Refresh()
+                  if ($app.HasExited) { throw "SubAI exited: $($app.ExitCode)" }
+              } until ($app.MainWindowTitle -eq 'Subtitle AI' -or (Get-Date) -ge $deadline)
+              if ($app.MainWindowTitle -ne 'Subtitle AI') { throw 'Subtitle AI window did not appear' }
+          } finally {
+              if (!$app.HasExited) { Stop-Process -Id $app.Id }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SubAI-windows-x64-setup
+          path: dist/SubAI-v3.0.0-windows-x64-setup.exe
+          if-no-files-found: error
