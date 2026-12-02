@@ -12,15 +12,15 @@ def list_windows_loopbacks() -> list[AudioDevice]:
     with pa.PyAudio() as audio:
         try:
             default_index = audio.get_default_wasapi_loopback()["index"]
-        except OSError:
+        except (OSError, LookupError):
             default_index = None
         devices = [
             AudioDevice(
                 info["index"], info["name"], "Windows WASAPI",
                 info["maxInputChannels"], 0, info["defaultSampleRate"],
             )
-            for info in audio.get_loopback_device_info_generator()
-            if info["maxInputChannels"] > 0
+            for info in audio.get_device_info_generator()
+            if info["isLoopbackDevice"] and info["maxInputChannels"] > 0
         ]
     return sorted(devices, key=lambda device: device.index != default_index)
 

@@ -18,9 +18,10 @@ def mock_backend(monkeypatch):
 def test_windows_lists_default_playback_first(monkeypatch):
     audio = mock_backend(monkeypatch)
     audio.get_default_wasapi_loopback.return_value = {"index": 3}
-    audio.get_loopback_device_info_generator.return_value = [
-        {"index": index, "name": name, "maxInputChannels": 2, "defaultSampleRate": 48000}
-        for index, name in [(2, "Speakers"), (3, "Headset")]
+    audio.get_device_info_generator.return_value = [
+        {"index": index, "name": name, "maxInputChannels": 2, "defaultSampleRate": 48000,
+         "isLoopbackDevice": loopback}
+        for index, name, loopback in [(1, "Microphone", False), (2, "Speakers", True), (3, "Headset", True)]
     ]
 
     assert [device.index for device in list_windows_loopbacks()] == [3, 2]
@@ -49,3 +50,10 @@ def test_windows_captures_and_resamples_stereo_playback(monkeypatch):
     audio.open.return_value.stop_stream.assert_called_once()
     audio.open.return_value.close.assert_called_once()
     audio.terminate.assert_called_once()
+
+
+
+def test_windows_allows_launch_without_an_audio_output(monkeypatch):
+    audio = mock_backend(monkeypatch)
+    audio.get_default_wasapi_loopback.side_effect = LookupError("No default loopback")
+    assert list_windows_loopbacks() == []
