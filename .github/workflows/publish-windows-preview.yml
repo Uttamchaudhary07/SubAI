@@ -1,0 +1,41 @@
+name: Publish verified Windows preview
+
+on:
+  push:
+    branches: [codex/publish-windows-installer]
+    paths: [.github/workflows/publish-windows-preview.yml]
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: SubAI-windows-x64-setup
+          run-id: 46926979553
+          github-token: ${{ github.token }}
+      - name: Verify installer and publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh run view 46926979553 --json conclusion,headSha --jq '.conclusion + " " + .headSha' | grep -Fx 'success 59ac1e9ee7309c07998283eba51107714c39bf48'
+          installer='SubAI-v3.0.0-windows-x64-setup.exe'
+          file "$installer"
+          test "$(xxd -l 2 -p "$installer")" = 4d5a
+          shasum -a 256 "$installer" > "$installer.sha256"
+          cat > release-notes.md <<'NOTES'
+          Download the installer on Windows 11 x64 and open **SubAI** from the Start menu. Choose the speakers or headphones playing your audio, then click **Start subtitles**. The first run may download the speech model.
+
+          Installation and app startup passed on the Windows build runner. This unsigned preview uses WASAPI loopback for desktop audio, and live captioning still needs a test on a Windows PC with a playback device. The browser-extension bridge is unavailable in this build.
+          NOTES
+          tag=v3.0.0-windows-preview
+          gh release create "$tag" "$installer" "$installer.sha256" --target 59ac1e9ee7309c07998283eba51107714c39bf48 --prerelease --latest=false --title 'SubAI for Windows x64 (Preview)' --notes-file release-notes.md
+          expected=$(cut -d ' ' -f 1 "$installer.sha256")
+          actual=$(gh release view "$tag" --json assets --jq '.assets[] | select(.name == "SubAI-v3.0.0-windows-x64-setup.exe" and .state == "uploaded") | .digest')
+          test "$actual" = "sha256:$expected"
