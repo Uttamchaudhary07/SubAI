@@ -1,22 +1,18 @@
-name: Publish SubAI website
-
+name: Publish legacy website redirect
 on:
   push:
     branches: [main]
     paths:
-      - 'site/**'
+      - 'site/index.html'
       - '.github/workflows/publish-site.yml'
   workflow_dispatch:
-
 permissions:
   contents: read
   pages: write
   id-token: write
-
 concurrency:
   group: pages
   cancel-in-progress: false
-
 jobs:
   publish:
     environment:
@@ -29,6 +25,6 @@ jobs:
       - uses: actions/upload-pages-artifact@v4
         with:
           path: site
-      - name: Deploy website
+      - name: Deploy legacy redirect
         uses: actions/deploy-pages@v4
         id: deployment
