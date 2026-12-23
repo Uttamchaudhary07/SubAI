@@ -10,6 +10,10 @@
 
 ---
 
+## Official website and downloads
+
+Visit [subai-mac.vercel.app](https://subai-mac.vercel.app/) for the current stable macOS download, Windows x64 builds, caption demo, and installation guides. The website is maintained in [SubAI-web](https://github.com/Uttamchaudhary07/SubAI-web); this repository remains the source of truth for the application and [GitHub releases](https://github.com/Uttamchaudhary07/SubAI/releases). The old GitHub Pages URL redirects to the official site.
+
 ## 1. Overview
 
 **Subtitle AI Mac v3.0** captures live system and browser audio on macOS and renders accurate, real-time multilingual subtitles directly over any application, fullscreen video, browser window, or macOS Space.
